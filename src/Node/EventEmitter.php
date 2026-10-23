@@ -2,136 +2,194 @@
 
 $exports = [];
 
-$exports['new'] = function() {
+$exports['new'] = function () {
     return new class {
         public $listeners = [];
         public $maxListeners = 10;
         public $onceWrappers = [];
-        public function on($event, $cb) { $this->listeners[$event][] = $cb; return $this; }
-        public function once($event, $cb) {
-            $wrapper = function(...$args) use ($event, $cb, &$wrapper) {
-                $this->off($event, $wrapper);
-                $cb(...$args);
-            };
-            $this->onceWrappers[spl_object_id($wrapper)] = $cb;
-            $this->on($event, $wrapper);
+        public function on($event, $callback)
+        {
+            $this->listeners[$event][] = $callback;
             return $this;
         }
-        public function off($event, $cb) {
+        private function wrapOnceListener($event, $callback)
+        {
+            $wrapper = function (...$args) use ($event, $callback, &$wrapper) {
+                $this->off($event, $wrapper);
+                $callback(...$args);
+            };
+            $this->onceWrappers[spl_object_id($wrapper)] = $callback;
+            return $wrapper;
+        }
+        public function once($event, $callback)
+        {
+            $this->on($event, $this->wrapOnceListener($event, $callback));
+            return $this;
+        }
+        public function off($event, $callback)
+        {
             if (isset($this->listeners[$event])) {
-                $self = $this;
-                $this->listeners[$event] = array_values(array_filter($this->listeners[$event], function($l) use ($cb, $self) {
-                    if ($l === $cb) {
-                        if (is_object($l) && isset($self->onceWrappers[spl_object_id($l)])) { unset($self->onceWrappers[spl_object_id($l)]); }
-                        return false;
-                    }
-                    $id = is_object($l) ? spl_object_id($l) : null;
-                    if ($id !== null && isset($self->onceWrappers[$id]) && $self->onceWrappers[$id] === $cb) {
-                        unset($self->onceWrappers[$id]);
-                        return false;
-                    }
-                    return true;
-                }));
+                $this->listeners[$event] = array_values(
+                    array_filter($this->listeners[$event], function ($listener) use ($callback) {
+                        if ($listener === $callback) {
+                            if (
+                                is_object($listener) &&
+                                isset($this->onceWrappers[spl_object_id($listener)])
+                            ) {
+                                unset($this->onceWrappers[spl_object_id($listener)]);
+                            }
+                            return false;
+                        }
+                        $id = is_object($listener) ? spl_object_id($listener) : null;
+                        if (
+                            $id !== null &&
+                            isset($this->onceWrappers[$id]) &&
+                            $this->onceWrappers[$id] === $callback
+                        ) {
+                            unset($this->onceWrappers[$id]);
+                            return false;
+                        }
+                        return true;
+                    }),
+                );
             }
             return $this;
         }
-        public function emit($event, ...$args) {
+        public function emit($event, ...$args)
+        {
             $called = false;
-            foreach (($this->listeners[$event] ?? []) as $cb) { $cb(...$args); $called = true; }
+            foreach ($this->listeners[$event] ?? [] as $callback) {
+                $callback(...$args);
+                $called = true;
+            }
             return $called;
         }
-        public function eventNames() { return array_keys($this->listeners); }
-        public function getMaxListeners() { return $this->maxListeners; }
-        public function listenerCount($event) { return count($this->listeners[$event] ?? []); }
-        public function setMaxListeners($n) { $this->maxListeners = $n; return $this; }
-        public function prependListener($event, $cb) { 
-            if (!isset($this->listeners[$event])) $this->listeners[$event] = [];
-            array_unshift($this->listeners[$event], $cb); 
+        public function eventNames()
+        {
+            return array_keys($this->listeners);
+        }
+        public function getMaxListeners()
+        {
+            return $this->maxListeners;
+        }
+        public function listenerCount($event)
+        {
+            return count($this->listeners[$event] ?? []);
+        }
+        public function setMaxListeners($n)
+        {
+            $this->maxListeners = $n;
             return $this;
         }
-        public function prependOnceListener($event, $cb) {
-            $wrapper = function(...$args) use ($event, $cb, &$wrapper) {
-                $this->off($event, $wrapper);
-                $cb(...$args);
-            };
-            $this->onceWrappers[spl_object_id($wrapper)] = $cb;
-            $this->prependListener($event, $wrapper);
+        public function prependListener($event, $callback)
+        {
+            if (!isset($this->listeners[$event])) {
+                $this->listeners[$event] = [];
+            }
+            array_unshift($this->listeners[$event], $callback);
+            return $this;
+        }
+        public function prependOnceListener($event, $callback)
+        {
+            $this->prependListener($event, $this->wrapOnceListener($event, $callback));
             return $this;
         }
     };
 };
 
-$exports['unsafeEmitFn'] = function($emitter) {
-    return function(...$args) use ($emitter) {
-        if (method_exists($emitter, 'emit')) return $emitter->emit(...$args);
-        elseif (isset($emitter->emit) && is_callable($emitter->emit)) { $f = $emitter->emit; return $f(...$args); }
+$exports['unsafeEmitFn'] = function ($emitter) {
+    return function (...$args) use ($emitter) {
+        if (method_exists($emitter, 'emit')) {
+            return $emitter->emit(...$args);
+        } elseif (isset($emitter->emit) && is_callable($emitter->emit)) {
+            $method = $emitter->emit;
+            return $method(...$args);
+        }
         return false;
     };
 };
 
-$exports['eventNamesImpl'] = function($emitter) {
-    if (method_exists($emitter, 'eventNames')) return $emitter->eventNames();
+$exports['eventNamesImpl'] = function ($emitter) {
+    if (method_exists($emitter, 'eventNames')) {
+        return $emitter->eventNames();
+    }
     return [];
 };
 
-$exports['symbolOrStr'] = function($left, $right, $sym) {
-    if (is_string($sym) && strpos($sym, "Symbol(") === 0) {
-        return $left($sym);
+$exports['symbolOrStr'] = function ($left, $right, $symbol) {
+    if (is_string($symbol) && strpos($symbol, 'Symbol(') === 0) {
+        return $left($symbol);
     }
-    return $right($sym);
+    return $right($symbol);
 };
 
-$exports['getMaxListenersImpl'] = function($emitter) {
-    if (method_exists($emitter, 'getMaxListeners')) return $emitter->getMaxListeners();
+$exports['getMaxListenersImpl'] = function ($emitter) {
+    if (method_exists($emitter, 'getMaxListeners')) {
+        return $emitter->getMaxListeners();
+    }
     return 10;
 };
 
-$exports['listenerCountImpl'] = function($emitter, $eventName) {
-    if (method_exists($emitter, 'listenerCount')) return $emitter->listenerCount($eventName);
+$exports['listenerCountImpl'] = function ($emitter, $eventName) {
+    if (method_exists($emitter, 'listenerCount')) {
+        return $emitter->listenerCount($eventName);
+    }
     return 0;
 };
 
-$exports['unsafeOff'] = function($emitter, $eventName, $cb) {
-    if (method_exists($emitter, 'off')) $emitter->off($eventName, $cb);
-    elseif (method_exists($emitter, 'removeListener')) $emitter->removeListener($eventName, $cb);
+$exports['unsafeOff'] = function ($emitter, $eventName, $callback) {
+    if (method_exists($emitter, 'off')) {
+        $emitter->off($eventName, $callback);
+    } elseif (method_exists($emitter, 'removeListener')) {
+        $emitter->removeListener($eventName, $callback);
+    }
 };
 
-$exports['unsafeOn'] = function($emitter, $eventName, $cb) {
+$attachListener = function ($emitter, $eventName, $callback) {
     if (method_exists($emitter, 'on')) {
-        $emitter->on($eventName, $cb);
+        $emitter->on($eventName, $callback);
     } elseif (isset($emitter->on) && is_callable($emitter->on)) {
-        $f = $emitter->on;
-        $f($eventName, $cb);
+        $method = $emitter->on;
+        $method($eventName, $callback);
     }
 };
 
-$exports['unsafeOnce'] = function($emitter, $eventName, $cb) {
+$attachOnceListener = function ($emitter, $eventName, $callback) {
     if (method_exists($emitter, 'once')) {
-        $emitter->once($eventName, $cb);
+        $emitter->once($eventName, $callback);
     } elseif (isset($emitter->once) && is_callable($emitter->once)) {
-        $f = $emitter->once;
-        $f($eventName, $cb);
+        $method = $emitter->once;
+        $method($eventName, $callback);
     }
 };
 
-$exports['unsafePrependListener'] = function($emitter, $eventName, $cb) {
+$exports['unsafeOn'] = $attachListener;
+$exports['unsafeOnce'] = $attachOnceListener;
+
+$exports['unsafePrependListener'] = function ($emitter, $eventName, $callback) use (
+    $attachListener,
+) {
     if (method_exists($emitter, 'prependListener')) {
-        $emitter->prependListener($eventName, $cb);
+        $emitter->prependListener($eventName, $callback);
     } else {
-        $exports['unsafeOn']($emitter, $eventName, $cb);
+        $attachListener($emitter, $eventName, $callback);
     }
 };
 
-$exports['unsafePrependOnceListener'] = function($emitter, $eventName, $cb) {
+$exports['unsafePrependOnceListener'] = function ($emitter, $eventName, $callback) use (
+    $attachOnceListener,
+) {
     if (method_exists($emitter, 'prependOnceListener')) {
-        $emitter->prependOnceListener($eventName, $cb);
+        $emitter->prependOnceListener($eventName, $callback);
     } else {
-        $exports['unsafeOnce']($emitter, $eventName, $cb);
+        $attachOnceListener($emitter, $eventName, $callback);
     }
 };
 
-$exports['setMaxListenersImpl'] = function($emitter, $max) {
-    if (method_exists($emitter, 'setMaxListeners')) $emitter->setMaxListeners($max);
+$exports['setMaxListenersImpl'] = function ($emitter, $max) {
+    if (method_exists($emitter, 'setMaxListeners')) {
+        $emitter->setMaxListeners($max);
+    }
 };
 
 return $exports;
